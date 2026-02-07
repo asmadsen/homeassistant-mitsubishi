@@ -7,9 +7,6 @@ from typing import Any
 
 from homeassistant.components.climate import (
     FAN_AUTO,
-    FAN_HIGH,
-    FAN_LOW,
-    FAN_MEDIUM,
     ClimateEntity,
     ClimateEntityFeature,
     HVACAction,
@@ -53,11 +50,11 @@ ACTION_MITSUBISHI_TO_HA = {
 
 FAN_SPEED_HA_TO_MITSUBISHI = {
     FAN_AUTO: WindSpeed.AUTO,
-    FAN_LOW: WindSpeed.S1,
-    "low-medium": WindSpeed.S2,
-    FAN_MEDIUM: WindSpeed.S3,
-    FAN_HIGH: WindSpeed.S4,
-    "full": WindSpeed.FULL,
+    "1": WindSpeed.S1,
+    "2": WindSpeed.S2,
+    "3": WindSpeed.S3,
+    "4": WindSpeed.S4,
+    "5": WindSpeed.FULL,
 }
 FAN_SPEED_MITSUBISHI_TO_HA = {v: k for k, v in FAN_SPEED_HA_TO_MITSUBISHI.items()}
 
