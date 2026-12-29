@@ -21,6 +21,13 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# The payload groups pymitsubishi parses into a ParsedDeviceState. Each is
+# optional: pymitsubishi leaves it as None when the group was absent from the
+# status response or failed to parse. None is also a legitimate value for some
+# fields (e.g. outside temperature while the unit is off), so the parsed state
+# alone cannot tell a missing group from a group with no reading.
+STATE_GROUPS = ("general", "sensors", "errors", "energy", "auto_state")
+
 
 class MitsubishiDataUpdateCoordinator(DataUpdateCoordinator[ParsedDeviceState]):
     """Class to manage fetching data from the Mitsubishi Air Conditioner."""
@@ -46,6 +53,8 @@ class MitsubishiDataUpdateCoordinator(DataUpdateCoordinator[ParsedDeviceState]):
         # Load persisted remote temperature mode (AC doesn't report it, so we track it)
         self._remote_temp_mode = config_entry.options.get(CONF_REMOTE_TEMP_MODE, False)
         self._startup_mode_applied = False
+        # Groups missing from the last status response; None before the first poll
+        self._missing_status_groups: frozenset[str] | None = None
 
         # Log the loaded state for debugging persistence issues
         _LOGGER.info(
@@ -122,7 +131,52 @@ class MitsubishiDataUpdateCoordinator(DataUpdateCoordinator[ParsedDeviceState]):
         state = await self.hass.async_add_executor_job(
             self.controller.fetch_status,
         )
+        self._log_status_groups(state)
         return state
+
+    def _log_status_groups(self, state: ParsedDeviceState) -> None:
+        """Log which payload groups the status response contained.
+
+        pymitsubishi leaves a group as None when it was absent from the
+        response or failed to parse, and None is also a legitimate value for
+        some fields, so the parsed state on its own cannot tell the two apart.
+        Logging each group's presence on every poll makes a short response
+        visible: it is what turns the climate entity to `unknown` for a single
+        poll.
+        """
+        missing = frozenset(name for name in STATE_GROUPS if getattr(state, name, None) is None)
+        present = [name for name in STATE_GROUPS if name not in missing]
+
+        _LOGGER.debug(
+            "[%s] Status groups present: %s; missing: %s",
+            self._config_entry.title,
+            ", ".join(present) or "none",
+            ", ".join(sorted(missing)) or "none",
+        )
+
+        if self._missing_status_groups is None:
+            # First poll: record the baseline, so a group this unit never
+            # reports does not read as a fault.
+            self._missing_status_groups = missing
+            return
+
+        newly_missing = missing - self._missing_status_groups
+        recovered = self._missing_status_groups - missing
+        if newly_missing:
+            _LOGGER.warning(
+                "[%s] Status response is missing %s; groups present: %s",
+                self._config_entry.title,
+                ", ".join(sorted(newly_missing)),
+                ", ".join(present) or "none",
+            )
+        elif recovered:
+            _LOGGER.info(
+                "[%s] Status groups back: %s",
+                self._config_entry.title,
+                ", ".join(sorted(recovered)),
+            )
+        if newly_missing or recovered:
+            self._missing_status_groups = missing
 
     async def _send_remote_temperature(self) -> None:
         """Send remote temperature to AC if configured and available.

@@ -1,11 +1,14 @@
 """Tests for the MitsubishiDataUpdateCoordinator."""
 
+import dataclasses
+import logging
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from homeassistant.const import CONF_HOST, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.helpers.update_coordinator import UpdateFailed
+from pymitsubishi.mitsubishi_parser import AutoStates
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.mitsubishi.const import (
@@ -15,6 +18,8 @@ from custom_components.mitsubishi.const import (
     DOMAIN,
 )
 from custom_components.mitsubishi.coordinator import MitsubishiDataUpdateCoordinator
+
+from . import TEST_SYSTEM_DATA
 
 
 @pytest.mark.asyncio
@@ -379,3 +384,40 @@ async def test_send_remote_temperature_success(
         mock_executor.assert_called_once()
         # Remote mode should remain enabled on success
         assert coordinator._remote_temp_mode is True
+
+
+@pytest.mark.asyncio
+async def test_status_group_logging_makes_a_short_response_visible(
+    hass, mock_mitsubishi_controller, mock_config_entry, caplog
+):
+    """A group going missing is logged once, and its return is logged too."""
+    coordinator = MitsubishiDataUpdateCoordinator(
+        hass, mock_mitsubishi_controller, mock_config_entry
+    )
+    complete = dataclasses.replace(TEST_SYSTEM_DATA, auto_state=AutoStates())
+    short = dataclasses.replace(complete, sensors=None)
+
+    with (
+        caplog.at_level(logging.DEBUG, logger="custom_components.mitsubishi.coordinator"),
+        patch.object(
+            hass,
+            "async_add_executor_job",
+            AsyncMock(side_effect=[complete, short, short, complete]),
+        ),
+    ):
+        await coordinator._async_update_data()
+        assert coordinator._missing_status_groups == frozenset()
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings == []
+
+        await coordinator._async_update_data()
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert "sensors" in warnings[0].getMessage()
+        assert coordinator._missing_status_groups == frozenset({"sensors"})
+
+        await coordinator._async_update_data()
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+        await coordinator._async_update_data()
+        assert coordinator._missing_status_groups == frozenset()
